@@ -152,17 +152,10 @@ def parse_yevmiye_stream(
         is_system_entry = False
         if entry_date:
             is_first_day = entry_date.month == 1 and entry_date.day == 1
-            is_last_day = entry_date.month == 12 and entry_date.day == 31
-            if is_first_day and (
-                doc_ref in ("00001", "1")
-                or SYSTEM_ENTRY_REGEX.search(comment_text)
-                or not comment_text
-            ):
-                is_system_entry = True
-            elif is_last_day and SYSTEM_ENTRY_REGEX.search(comment_text):
-                is_system_entry = True
-            elif SYSTEM_ENTRY_REGEX.search(comment_text):
-                is_system_entry = True
+            is_system_entry = bool(
+                SYSTEM_ENTRY_REGEX.search(comment_text)
+                or (is_first_day and (doc_ref in ("00001", "1") or not comment_text))
+            )
 
         acc_container = elem.find("{*}account")
         acc_id: str | None = None
