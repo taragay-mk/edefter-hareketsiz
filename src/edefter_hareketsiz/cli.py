@@ -6,8 +6,8 @@ import argparse
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -158,8 +158,8 @@ def main(argv: list[str] | None = None) -> int:
         _check_freshness_warning(console, latest_xml_date, args.max_age_months)
 
     reference_date = ref_date_arg or latest_xml_date or datetime.now()
-    bakiyeli_rows: list[dict[str, object]] = []
-    sifir_rows: list[dict[str, object]] = []
+    bakiyeli_rows: list[dict[str, Any]] = []
+    sifir_rows: list[dict[str, Any]] = []
 
     for acc_id, d in raw_data.items():
         balance = round(d["debit"] - d["credit"], 2)
@@ -228,8 +228,8 @@ def main(argv: list[str] | None = None) -> int:
     out_sifir = output_dir / OUTPUT_SIFIR_CARI_FILE
 
     if bakiyeli_rows:
-        df_b = pd.DataFrame(bakiyeli_rows).sort_values(by=["Kapanış Bakiyesi"], ascending=False)
-        export_bakiyeli_report_with_pivot(out_bakiyeli, df_b)
+        bakiyeli_rows.sort(key=lambda r: float(r["Kapanış Bakiyesi"]), reverse=True)
+        export_bakiyeli_report_with_pivot(out_bakiyeli, bakiyeli_rows)
 
         tbl_b = Table(title=f"En Yüksek Bakiyeli 10 Hareketsiz Hesap ({period_str})")
         tbl_b.add_column("Hesap Kodu", style="cyan", no_wrap=True)
@@ -238,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         tbl_b.add_column("Gün", justify="right", style="yellow")
         tbl_b.add_column("Bakiye", justify="right", style="bold red")
         tbl_b.add_column("Tür", justify="center")
-        for _, row in df_b.head(10).iterrows():
+        for row in bakiyeli_rows[:10]:
             tbl_b.add_row(
                 str(row["Hesap Kodu"]),
                 str(row["Hesap Adı"])[:30],
@@ -253,9 +253,11 @@ def main(argv: list[str] | None = None) -> int:
         console.print("[yellow]Bakiyeli hareketsiz hesap bulunamadı.[/yellow]")
 
     if sifir_rows:
-        df_s = pd.DataFrame(sifir_rows).sort_values(by=["Geçmiş İşlem Hacmi"], ascending=False)
-        export_zero_balance_excel(out_sifir, df_s)
-        console.print(f"[bold green]✓[/bold green] [magenta]{out_sifir}[/magenta] ({len(df_s)})")
+        sifir_rows.sort(key=lambda r: float(r["Geçmiş İşlem Hacmi"]), reverse=True)
+        export_zero_balance_excel(out_sifir, sifir_rows)
+        console.print(
+            f"[bold green]✓[/bold green] [magenta]{out_sifir}[/magenta] ({len(sifir_rows)})"
+        )
     else:
         console.print("[yellow]Sıfır bakiyeli atıl hesap bulunamadı.[/yellow]")
 

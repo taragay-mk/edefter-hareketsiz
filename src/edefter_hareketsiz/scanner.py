@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from lxml import etree
-from tqdm import tqdm
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 
 SYSTEM_ENTRY_REGEX = re.compile(
     r"(açılış|acilis|devir|opening|kapanış|kapanis|closing)", re.IGNORECASE
@@ -332,36 +332,45 @@ def scan_sources(
     if not tasks:
         return accounts, 0, None, all_warnings
 
-    if max_workers <= 1 or len(tasks) == 1:
-        for kind, path in tqdm(tasks, desc="Defterler Taranıyor", unit="kaynak"):
-            if kind == "xml":
-                _, partial, warns, cnt, max_dt = _process_xml_worker(str(path), reference_date)
-            else:
-                _, partial, warns, cnt, max_dt = _process_zip_worker(str(path), reference_date)
-            merge_accounts(accounts, partial)
-            total_xml_count += cnt
-            all_warnings.extend(warns)
-            if max_dt and (latest_date is None or max_dt > latest_date):
-                latest_date = max_dt
-        return accounts, total_xml_count, latest_date, all_warnings
+    with Progress(
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TextColumn("kaynak"),
+        TimeElapsedColumn(),
+    ) as progress:
+        task_id = progress.add_task("Defterler Taranıyor", total=len(tasks))
 
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
-        futures = [
-            executor.submit(
-                _process_xml_worker if kind == "xml" else _process_zip_worker,
-                str(path),
-                reference_date,
-            )
-            for kind, path in tasks
-        ]
-        for future in tqdm(
-            as_completed(futures), total=len(futures), desc="Defterler Taranıyor", unit="kaynak"
-        ):
-            _, partial, warns, cnt, max_dt = future.result()
-            merge_accounts(accounts, partial)
-            total_xml_count += cnt
-            all_warnings.extend(warns)
-            if max_dt and (latest_date is None or max_dt > latest_date):
-                latest_date = max_dt
+        if max_workers <= 1 or len(tasks) == 1:
+            for kind, path in tasks:
+                if kind == "xml":
+                    _, partial, warns, cnt, max_dt = _process_xml_worker(str(path), reference_date)
+                else:
+                    _, partial, warns, cnt, max_dt = _process_zip_worker(str(path), reference_date)
+                merge_accounts(accounts, partial)
+                total_xml_count += cnt
+                all_warnings.extend(warns)
+                if max_dt and (latest_date is None or max_dt > latest_date):
+                    latest_date = max_dt
+                progress.advance(task_id)
+            return accounts, total_xml_count, latest_date, all_warnings
+
+        with ProcessPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(
+                    _process_xml_worker if kind == "xml" else _process_zip_worker,
+                    str(path),
+                    reference_date,
+                )
+                for kind, path in tasks
+            ]
+            for future in as_completed(futures):
+                _, partial, warns, cnt, max_dt = future.result()
+                merge_accounts(accounts, partial)
+                total_xml_count += cnt
+                all_warnings.extend(warns)
+                if max_dt and (latest_date is None or max_dt > latest_date):
+                    latest_date = max_dt
+                progress.advance(task_id)
 
     return accounts, total_xml_count, latest_date, all_warnings

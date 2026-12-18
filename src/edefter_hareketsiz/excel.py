@@ -2,18 +2,43 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
+import xlsxwriter
+
+SIFIR_DEFAULT_COLUMNS = (
+    "Hesap Kodu",
+    "Hesap Adı",
+    "Hesap Grubu",
+    "Son İşlem Tarihi",
+    "Hareketsiz Gün",
+    "Geçmiş İşlem Hacmi",
+    "Öneri",
+)
+
+BAKIYELI_DEFAULT_COLUMNS = (
+    "Hesap Kodu",
+    "Hesap Adı",
+    "Son İşlem Tarihi",
+    "Hareketsiz Gün",
+    "Borç Toplamı",
+    "Alacak Toplamı",
+    "Kapanış Bakiyesi",
+    "Bakiye Karakteri",
+    "Kalite Kontrol / Risk Notu",
+)
 
 
-def export_zero_balance_excel(file_path: Path, df: pd.DataFrame) -> None:
+def export_zero_balance_excel(file_path: Path, rows: Sequence[dict[str, Any]]) -> None:
     """Sıfır bakiyeli atıl cariler raporunu auto-fit genişliklerle yazar."""
     sheet_name = "Sıfır Bakiyeli Hesaplar"
-    with pd.ExcelWriter(file_path, engine="xlsxwriter") as writer:
-        df.to_excel(writer, sheet_name=sheet_name, index=False)
-        workbook = writer.book
-        worksheet = writer.sheets[sheet_name]
+    columns = tuple(rows[0].keys()) if rows else SIFIR_DEFAULT_COLUMNS
+
+    with xlsxwriter.Workbook(str(file_path)) as workbook:
+        worksheet = workbook.add_worksheet(sheet_name)
 
         money_fmt = workbook.add_format({"num_format": "#,##0.00"})
         center_fmt = workbook.add_format({"align": "center"})
@@ -21,11 +46,16 @@ def export_zero_balance_excel(file_path: Path, df: pd.DataFrame) -> None:
             {"bold": True, "bg_color": "#1F4E5B", "font_color": "white", "border": 1}
         )
 
-        for col_num, value in enumerate(df.columns.values):
+        for col_num, value in enumerate(columns):
             worksheet.write(0, col_num, value, header_fmt)
 
-        for i, col in enumerate(df.columns):
-            max_len = max(df[col].astype(str).map(len).max(), len(str(col))) + 4
+        for row_idx, row in enumerate(rows, start=1):
+            for col_idx, col in enumerate(columns):
+                worksheet.write(row_idx, col_idx, row.get(col))
+
+        for i, col in enumerate(columns):
+            data_max = max((len(str(row.get(col, ""))) for row in rows), default=0)
+            max_len = max(data_max, len(str(col))) + 4
             if col in ("Borç Toplamı", "Alacak Toplamı", "Kapanış Bakiyesi", "Geçmiş İşlem Hacmi"):
                 worksheet.set_column(i, i, max_len, money_fmt)
             elif col in ("Son İşlem Tarihi", "Hareketsiz Gün", "Bakiye Karakteri"):
@@ -34,23 +64,23 @@ def export_zero_balance_excel(file_path: Path, df: pd.DataFrame) -> None:
                 worksheet.set_column(i, i, max_len)
 
 
-def export_bakiyeli_report_with_pivot(file_path: Path, df: pd.DataFrame) -> None:
+def export_bakiyeli_report_with_pivot(file_path: Path, rows: Sequence[dict[str, Any]]) -> None:
     """Bakiyeli hareketsiz hesaplar için Pivot Görünüm + Detay Liste Excel dosyası üretir."""
+    columns = tuple(rows[0].keys()) if rows else BAKIYELI_DEFAULT_COLUMNS
     target_risk = (
         "12 aydır tahsil edilmeyen alacak. TTK/VUK 322-323 şüpheli alacak / zamanaşımı kontrolü."
     )
-    df_pivot_data = df[df["Kalite Kontrol / Risk Notu"] == target_risk].copy()
+    pivot_rows = [r for r in rows if r["Kalite Kontrol / Risk Notu"] == target_risk]
 
-    if df_pivot_data.empty:
-        target_risk = str(df["Kalite Kontrol / Risk Notu"].value_counts().index[0])
-        df_pivot_data = df[df["Kalite Kontrol / Risk Notu"] == target_risk].copy()
+    if not pivot_rows and rows:
+        target_risk = Counter(str(r["Kalite Kontrol / Risk Notu"]) for r in rows).most_common(1)[0][
+            0
+        ]
+        pivot_rows = [r for r in rows if str(r["Kalite Kontrol / Risk Notu"]) == target_risk]
 
-    pivot_cols = ["Hesap Kodu", "Hesap Adı", "Bakiye Karakteri", "Kapanış Bakiyesi"]
-    df_pivot_view = df_pivot_data[pivot_cols].sort_values(by="Kapanış Bakiyesi", ascending=False)
+    pivot_view = sorted(pivot_rows, key=lambda r: float(r["Kapanış Bakiyesi"]), reverse=True)
 
-    with pd.ExcelWriter(file_path, engine="xlsxwriter") as writer:
-        workbook = writer.book
-
+    with xlsxwriter.Workbook(str(file_path)) as workbook:
         f_filter_lbl = workbook.add_format({"font_name": "Calibri", "font_size": 11})
         f_filter_val = workbook.add_format({"border": 1, "font_name": "Calibri", "font_size": 11})
         f_header = workbook.add_format(
@@ -111,7 +141,7 @@ def export_bakiyeli_report_with_pivot(file_path: Path, df: pd.DataFrame) -> None
             ws_pivot.write(2, c_idx, h, f_header_num if c_idx == 3 else f_header)
 
         current_row = 3
-        for _, r in df_pivot_view.iterrows():
+        for r in pivot_view:
             ws_pivot.write(current_row, 0, str(r["Hesap Kodu"]), f_cell_text)
             ws_pivot.write(current_row, 1, str(r["Hesap Adı"]), f_cell_text)
             ws_pivot.write(current_row, 2, str(r["Bakiye Karakteri"]), f_cell_text)
@@ -127,20 +157,24 @@ def export_bakiyeli_report_with_pivot(file_path: Path, df: pd.DataFrame) -> None
             ws_pivot.set_column(c_idx, c_idx, w)
 
         # 2. Sekme: Detaylı Bakiyeli Hesaplar
-        df.to_excel(writer, sheet_name="Bakiyeli Hareketsizler", index=False)
-        ws_data = writer.sheets["Bakiyeli Hareketsizler"]
+        ws_data = workbook.add_worksheet("Bakiyeli Hareketsizler")
 
         f_data_hdr = workbook.add_format(
             {"bold": True, "bg_color": "#1F497D", "font_color": "white", "border": 1}
         )
-        for col_num, value in enumerate(df.columns.values):
+        for col_num, value in enumerate(columns):
             ws_data.write(0, col_num, value, f_data_hdr)
+
+        for row_idx, row in enumerate(rows, start=1):
+            for col_idx, col in enumerate(columns):
+                ws_data.write(row_idx, col_idx, row.get(col))
 
         money_fmt = workbook.add_format({"num_format": "#,##0.00"})
         center_fmt = workbook.add_format({"align": "center"})
 
-        for i, col in enumerate(df.columns):
-            max_len = max(df[col].astype(str).map(len).max(), len(str(col))) + 4
+        for i, col in enumerate(columns):
+            data_max = max((len(str(row.get(col, ""))) for row in rows), default=0)
+            max_len = max(data_max, len(str(col))) + 4
             if col in ("Borç Toplamı", "Alacak Toplamı", "Kapanış Bakiyesi"):
                 ws_data.set_column(i, i, max_len, money_fmt)
             elif col in ("Son İşlem Tarihi", "Hareketsiz Gün", "Bakiye Karakteri"):
