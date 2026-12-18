@@ -113,107 +113,135 @@ def parse_yevmiye_stream(
 ) -> tuple[bool, datetime | None]:
     """Tek bir e-Defter Yevmiye XML akışını iterparse ile okur."""
     try:
-        context = etree.iterparse(xml_file_obj, events=("end",), tag=("{*}entryDetail",))
+        context = etree.iterparse(xml_file_obj, events=("end",), tag=("{*}entryHeader",))
     except Exception:
         return False, None
 
     found_any = False
     max_date: datetime | None = None
 
-    for _, elem in context:
-        found_any = True
-
-        p_date_elem = elem.find("{*}postingDate")
-        entry_date: datetime | None = None
-        if p_date_elem is not None and p_date_elem.text:
+    for _, header_elem in context:
+        header_comment_elem = header_elem.find("{*}entryComment")
+        header_comment = (
+            header_comment_elem.text.strip()
+            if (header_comment_elem is not None and header_comment_elem.text)
+            else ""
+        )
+        header_doc_elem = header_elem.find("{*}documentReference")
+        header_doc_ref = (
+            header_doc_elem.text.strip()
+            if (header_doc_elem is not None and header_doc_elem.text)
+            else ""
+        )
+        header_date_elem = header_elem.find("{*}postingDate")
+        header_date: datetime | None = None
+        if header_date_elem is not None and header_date_elem.text:
             try:
-                entry_date = datetime.strptime(p_date_elem.text.strip()[:10], "%Y-%m-%d")
+                header_date = datetime.strptime(header_date_elem.text.strip()[:10], "%Y-%m-%d")
             except ValueError:
-                entry_date = None
+                header_date = None
 
-        if entry_date is not None:
-            if max_date is None or entry_date > max_date:
-                max_date = entry_date
-            if reference_date is not None and entry_date > reference_date:
-                elem.clear()
-                while elem.getprevious() is not None:
-                    del elem.getparent()[0]
-                continue
+        for elem in header_elem.findall("{*}entryDetail"):
+            found_any = True
 
-        comment_elem = elem.find("{*}detailComment")
-        comment_text = (
-            comment_elem.text.strip() if (comment_elem is not None and comment_elem.text) else ""
-        )
-        doc_ref_elem = elem.find("{*}documentReference")
-        doc_ref = (
-            doc_ref_elem.text.strip() if (doc_ref_elem is not None and doc_ref_elem.text) else ""
-        )
+            p_date_elem = elem.find("{*}postingDate")
+            entry_date: datetime | None = None
+            if p_date_elem is not None and p_date_elem.text:
+                try:
+                    entry_date = datetime.strptime(p_date_elem.text.strip()[:10], "%Y-%m-%d")
+                except ValueError:
+                    entry_date = None
+            if entry_date is None:
+                entry_date = header_date
 
-        is_system_entry = False
-        if entry_date:
-            is_first_day = entry_date.month == 1 and entry_date.day == 1
-            is_system_entry = bool(
-                SYSTEM_ENTRY_REGEX.search(comment_text)
-                or (is_first_day and (doc_ref in ("00001", "1") or not comment_text))
+            if entry_date is not None:
+                if max_date is None or entry_date > max_date:
+                    max_date = entry_date
+                if reference_date is not None and entry_date > reference_date:
+                    continue
+
+            comment_elem = elem.find("{*}detailComment")
+            comment_text = (
+                comment_elem.text.strip()
+                if (comment_elem is not None and comment_elem.text)
+                else ""
+            )
+            doc_ref_elem = elem.find("{*}documentReference")
+            doc_ref = (
+                doc_ref_elem.text.strip()
+                if (doc_ref_elem is not None and doc_ref_elem.text)
+                else header_doc_ref
             )
 
-        acc_container = elem.find("{*}account")
-        acc_id: str | None = None
-        acc_name = ""
+            is_system_entry = False
+            if entry_date:
+                is_first_day = entry_date.month == 1 and entry_date.day == 1
+                is_system_entry = bool(
+                    SYSTEM_ENTRY_REGEX.search(comment_text)
+                    or SYSTEM_ENTRY_REGEX.search(header_comment)
+                    or (
+                        is_first_day
+                        and (doc_ref in ("00001", "1") or (not comment_text and not header_comment))
+                    )
+                )
 
-        if acc_container is not None:
-            sub_elem = acc_container.find("{*}accountSub")
-            if sub_elem is not None:
-                sub_id_elem = sub_elem.find("{*}accountSubID")
-                sub_desc_elem = sub_elem.find("{*}accountSubDescription")
-                if sub_id_elem is not None and sub_id_elem.text:
-                    acc_id = sub_id_elem.text.strip()
-                if sub_desc_elem is not None and sub_desc_elem.text:
-                    acc_name = sub_desc_elem.text.strip()
+            acc_container = elem.find("{*}account")
+            acc_id: str | None = None
+            acc_name = ""
 
-            if not acc_id:
-                main_id_elem = acc_container.find("{*}accountMainID")
-                main_desc_elem = acc_container.find("{*}accountMainDescription")
-                if main_id_elem is not None and main_id_elem.text:
-                    acc_id = main_id_elem.text.strip()
-                if not acc_name and main_desc_elem is not None and main_desc_elem.text:
-                    acc_name = main_desc_elem.text.strip()
+            if acc_container is not None:
+                sub_elem = acc_container.find("{*}accountSub")
+                if sub_elem is not None:
+                    sub_id_elem = sub_elem.find("{*}accountSubID")
+                    sub_desc_elem = sub_elem.find("{*}accountSubDescription")
+                    if sub_id_elem is not None and sub_id_elem.text:
+                        acc_id = sub_id_elem.text.strip()
+                    if sub_desc_elem is not None and sub_desc_elem.text:
+                        acc_name = sub_desc_elem.text.strip()
 
-        amount_elem = elem.find("{*}amount")
-        dc_code_elem = elem.find("{*}debitCreditCode")
+                if not acc_id:
+                    main_id_elem = acc_container.find("{*}accountMainID")
+                    main_desc_elem = acc_container.find("{*}accountMainDescription")
+                    if main_id_elem is not None and main_id_elem.text:
+                        acc_id = main_id_elem.text.strip()
+                    if not acc_name and main_desc_elem is not None and main_desc_elem.text:
+                        acc_name = main_desc_elem.text.strip()
 
-        try:
-            val = (
-                float(amount_elem.text.strip())
-                if (amount_elem is not None and amount_elem.text)
-                else 0.0
+            amount_elem = elem.find("{*}amount")
+            dc_code_elem = elem.find("{*}debitCreditCode")
+
+            try:
+                val = (
+                    float(amount_elem.text.strip())
+                    if (amount_elem is not None and amount_elem.text)
+                    else 0.0
+                )
+            except (ValueError, TypeError):
+                val = 0.0
+
+            dc_code = (
+                dc_code_elem.text.strip().upper()
+                if (dc_code_elem is not None and dc_code_elem.text)
+                else "D"
             )
-        except (ValueError, TypeError):
-            val = 0.0
 
-        dc_code = (
-            dc_code_elem.text.strip().upper()
-            if (dc_code_elem is not None and dc_code_elem.text)
-            else "D"
-        )
+            if acc_id:
+                if acc_name and not accounts[acc_id]["name"]:
+                    accounts[acc_id]["name"] = acc_name
 
-        if acc_id:
-            if acc_name and not accounts[acc_id]["name"]:
-                accounts[acc_id]["name"] = acc_name
+                if dc_code == "D":
+                    accounts[acc_id]["debit"] += val
+                else:
+                    accounts[acc_id]["credit"] += val
 
-            if dc_code == "D":
-                accounts[acc_id]["debit"] += val
-            else:
-                accounts[acc_id]["credit"] += val
+                if is_system_entry:
+                    accounts[acc_id]["has_system_entry"] = True
+                elif entry_date and entry_date > accounts[acc_id]["last_date"]:
+                    accounts[acc_id]["last_date"] = entry_date
 
-            if is_system_entry:
-                accounts[acc_id]["has_system_entry"] = True
-            elif entry_date and entry_date > accounts[acc_id]["last_date"]:
-                accounts[acc_id]["last_date"] = entry_date
-
-        elem.clear()
-        while elem.getprevious() is not None:
-            del elem.getparent()[0]
+        header_elem.clear()
+        while header_elem.getprevious() is not None:
+            del header_elem.getparent()[0]
 
     del context
     return found_any, max_date
